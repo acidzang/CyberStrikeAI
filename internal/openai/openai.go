@@ -548,73 +548,172 @@ type ModelsListResponse struct {
 		Object  string `json:"object,omitempty"`
 		OwnedBy string `json:"owned_by,omitempty"`
 	} `json:"data"`
+	Models []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"models"`
 }
 
-// ListModels 调用 GET {baseURL}/models 获取可用模型 id 列表（按字典序）。
+type modelsEndpointCandidate struct {
+	requestURL        string
+	normalizedBaseURL string
+}
+
+func normalizeModelsBaseURL(raw string, isClaude bool) string {
+	baseURL := strings.TrimSpace(raw)
+	baseURL = strings.TrimRight(baseURL, "/")
+	for _, suffix := range []string{"/chat/completions", "/responses", "/messages", "/models"} {
+		if strings.HasSuffix(strings.ToLower(baseURL), suffix) {
+			baseURL = strings.TrimRight(baseURL[:len(baseURL)-len(suffix)], "/")
+		}
+	}
+	if baseURL == "" {
+		if isClaude {
+			return "https://api.anthropic.com"
+		}
+		return "https://api.openai.com/v1"
+	}
+	return baseURL
+}
+
+func buildModelsEndpointCandidates(baseURL string, isClaude bool) []modelsEndpointCandidate {
+	lower := strings.ToLower(baseURL)
+	if isClaude {
+		if strings.HasSuffix(lower, "/v1") {
+			return []modelsEndpointCandidate{
+				{requestURL: baseURL + "/models", normalizedBaseURL: baseURL},
+			}
+		}
+		return []modelsEndpointCandidate{
+			{requestURL: baseURL + "/v1/models", normalizedBaseURL: baseURL},
+			{requestURL: baseURL + "/models", normalizedBaseURL: baseURL},
+		}
+	}
+	candidates := []modelsEndpointCandidate{
+		{requestURL: baseURL + "/models", normalizedBaseURL: baseURL},
+	}
+	if !strings.HasSuffix(lower, "/v1") {
+		candidates = append(candidates, modelsEndpointCandidate{
+			requestURL:        baseURL + "/v1/models",
+			normalizedBaseURL: baseURL + "/v1",
+		})
+	}
+	return candidates
+}
+
+// ListModels 调用上游模型列表接口获取可用模型 id 列表（按字典序）。
 func (c *Client) ListModels(ctx context.Context) ([]string, error) {
+	models, _, err := c.ListModelsWithEndpoint(ctx)
+	return models, err
+}
+
+// ListModelsWithEndpoint 获取可用模型 id 列表（按字典序），同时返回实际命中的规范化 Base URL。
+// 支持 OpenAI 兼容协议、Claude (Anthropic GET /v1/models)、自定义请求头、无 Key 本地服务及 /v1 路径自动回退。
+func (c *Client) ListModelsWithEndpoint(ctx context.Context) ([]string, string, error) {
 	if c == nil {
-		return nil, fmt.Errorf("openai client is not initialized")
+		return nil, "", fmt.Errorf("openai client is not initialized")
 	}
 	if c.config == nil {
-		return nil, fmt.Errorf("openai config is nil")
-	}
-	if strings.TrimSpace(c.config.APIKey) == "" {
-		return nil, fmt.Errorf("openai api key is empty")
-	}
-	if c.isClaude() {
-		return nil, fmt.Errorf("claude provider does not support models list API")
+		return nil, "", fmt.Errorf("openai config is nil")
 	}
 
-	baseURL := strings.TrimSuffix(c.config.BaseURL, "/")
-	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
-	}
+	isClaude := c.isClaude()
+	baseURL := normalizeModelsBaseURL(c.config.BaseURL, isClaude)
+	candidates := buildModelsEndpointCandidates(baseURL, isClaude)
+	apiKey := strings.TrimSpace(c.config.APIKey)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
-	if err != nil {
-		return nil, fmt.Errorf("build openai models request: %w", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+c.config.APIKey)
-	applyCustomHeaders(req, c.config)
-
-	resp, err := customHeaderHTTPClient(c.httpClient, c.config).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("call openai models api: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read openai models response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, &APIError{
-			StatusCode: resp.StatusCode,
-			Body:       string(respBody),
+	var lastErr error
+	for idx, cand := range candidates {
+		isLast := idx == len(candidates)-1
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cand.requestURL, nil)
+		if err != nil {
+			return nil, "", fmt.Errorf("build models request: %w", err)
 		}
+		if isClaude {
+			req.Header.Set("anthropic-version", "2023-06-01")
+			if apiKey != "" {
+				req.Header.Set("x-api-key", apiKey)
+			}
+		} else if apiKey != "" {
+			req.Header.Set("Authorization", "Bearer "+apiKey)
+		}
+		applyCustomHeaders(req, c.config)
+
+		resp, err := customHeaderHTTPClient(c.httpClient, c.config).Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("call models api: %w", err)
+			if !isLast {
+				continue
+			}
+			return nil, "", lastErr
+		}
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			return nil, "", fmt.Errorf("read models response: %w", readErr)
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			apiErr := &APIError{
+				StatusCode: resp.StatusCode,
+				Body:       string(respBody),
+			}
+			// 401/403 属于鉴权错误，直接返回，避免被后续候选路径的 404 覆盖。
+			if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+				return nil, "", apiErr
+			}
+			lastErr = apiErr
+			if !isLast {
+				continue
+			}
+			return nil, "", apiErr
+		}
+
+		var list ModelsListResponse
+		if err := json.Unmarshal(respBody, &list); err != nil {
+			lastErr = fmt.Errorf("decode models response: %w", err)
+			if !isLast {
+				continue
+			}
+			return nil, "", lastErr
+		}
+
+		seen := make(map[string]struct{}, len(list.Data)+len(list.Models))
+		models := make([]string, 0, len(list.Data)+len(list.Models))
+		addModel := func(rawID string) {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				return
+			}
+			if _, ok := seen[id]; ok {
+				return
+			}
+			seen[id] = struct{}{}
+			models = append(models, id)
+		}
+		for _, item := range list.Data {
+			addModel(item.ID)
+		}
+		for _, item := range list.Models {
+			if item.ID != "" {
+				addModel(item.ID)
+			} else {
+				addModel(item.Name)
+			}
+		}
+		sort.Strings(models)
+		if len(models) == 0 {
+			lastErr = fmt.Errorf("models list is empty")
+			if !isLast {
+				continue
+			}
+			return nil, "", lastErr
+		}
+		return models, cand.normalizedBaseURL, nil
 	}
 
-	var list ModelsListResponse
-	if err := json.Unmarshal(respBody, &list); err != nil {
-		return nil, fmt.Errorf("decode openai models response: %w", err)
+	if lastErr != nil {
+		return nil, "", lastErr
 	}
-
-	seen := make(map[string]struct{}, len(list.Data))
-	models := make([]string, 0, len(list.Data))
-	for _, item := range list.Data {
-		id := strings.TrimSpace(item.ID)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		models = append(models, id)
-	}
-	sort.Strings(models)
-	if len(models) == 0 {
-		return nil, fmt.Errorf("models list is empty")
-	}
-	return models, nil
+	return nil, "", fmt.Errorf("models list is empty")
 }

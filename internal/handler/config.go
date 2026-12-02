@@ -1588,16 +1588,17 @@ func (h *ConfigHandler) TestTypeSafe(c *gin.Context) {
 	})
 }
 
-// ListModelsRequest 获取模型列表请求（OpenAI 兼容 GET /models）。
+// ListModelsRequest 获取模型列表请求（支持 OpenAI 兼容、Claude /v1/models、无 Key 本地服务与自定义请求头）。
 type ListModelsRequest struct {
-	CredentialScope string `json:"credential_scope,omitempty"`
-	ChannelID       string `json:"channel_id,omitempty"`
-	Provider        string `json:"provider"`
-	BaseURL         string `json:"base_url"`
-	APIKey          string `json:"api_key"`
+	CredentialScope string            `json:"credential_scope,omitempty"`
+	ChannelID       string            `json:"channel_id,omitempty"`
+	Provider        string            `json:"provider"`
+	BaseURL         string            `json:"base_url"`
+	APIKey          string            `json:"api_key"`
+	Headers         map[string]string `json:"headers,omitempty"`
 }
 
-// ListModels 代理调用上游 GET /models，返回可用模型 id 列表。
+// ListModels 代理调用上游模型列表接口，返回可用模型 id 列表与命中的规范化 Base URL。
 func (h *ConfigHandler) ListModels(c *gin.Context) {
 	var req ListModelsRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1611,40 +1612,52 @@ func (h *ConfigHandler) ListModels(c *gin.Context) {
 		return
 	}
 	req.APIKey = resolvedKey
+
+	resolvedHeaders, headerErr := h.resolveProbeHeaders(TestOpenAIRequest{
+		CredentialScope: req.CredentialScope,
+		ChannelID:       req.ChannelID,
+		BaseURL:         req.BaseURL,
+		Headers:         req.Headers,
+	})
+	if headerErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": headerErr.Error()})
+		return
+	}
+
 	provider := strings.TrimSpace(req.Provider)
 	if provider == "" {
 		provider = "openai"
 	}
-	if strings.EqualFold(provider, "claude") {
-		c.JSON(http.StatusOK, gin.H{
-			"success":   false,
-			"supported": false,
-			"error":     "Claude (Anthropic Messages API) 不支持自动获取模型列表，请手动填写",
-		})
+	isClaude := llm.IsClaudeProvider(provider)
+
+	rawBaseURL := strings.TrimSpace(req.BaseURL)
+	if strings.TrimSpace(req.APIKey) == "" && rawBaseURL == "" && len(resolvedHeaders) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "请填写 Base URL 或 API Key"})
 		return
 	}
 
-	if strings.TrimSpace(req.APIKey) == "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "API Key 不能为空"})
-		return
-	}
-
-	baseURL := strings.TrimSuffix(strings.TrimSpace(req.BaseURL), "/")
+	baseURL := strings.TrimSuffix(rawBaseURL, "/")
 	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
+		if isClaude {
+			baseURL = "https://api.anthropic.com"
+		} else {
+			baseURL = "https://api.openai.com/v1"
+		}
 	}
 
 	tmpCfg := &config.OpenAIConfig{
 		Provider: provider,
 		BaseURL:  baseURL,
 		APIKey:   strings.TrimSpace(req.APIKey),
+		Headers:  resolvedHeaders,
 	}
 	client := openai.NewClient(tmpCfg, nil, h.logger)
 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
+	ctx = openai.WithSessionID(ctx, "list-models")
 
-	models, err := client.ListModels(ctx)
+	models, resolvedBaseURL, err := client.ListModelsWithEndpoint(ctx)
 	if err != nil {
 		if apiErr, ok := err.(*openai.APIError); ok {
 			c.JSON(http.StatusOK, gin.H{
@@ -1663,10 +1676,11 @@ func (h *ConfigHandler) ListModels(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"success":   true,
-		"supported": true,
-		"models":    models,
-		"count":     len(models),
+		"success":           true,
+		"supported":         true,
+		"models":            models,
+		"count":             len(models),
+		"resolved_base_url": resolvedBaseURL,
 	})
 }
 

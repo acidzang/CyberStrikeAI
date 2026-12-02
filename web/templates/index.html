@@ -3704,6 +3704,7 @@
                                                 <p id="ai-channel-save-hint" class="ai-channel-manager-hint" data-i18n="settingsBasic.aiChannelHint">通过下拉切换已保存通道；保存后写入 ai.channels，默认通道用于新对话和未指定通道的任务。</p>
                                             </div>
                                             <div class="ai-channel-header-actions">
+                                                <button type="button" class="btn-secondary ai-quick-connect-trigger" onclick="openAIQuickConnectModal()" data-i18n="settingsBasic.aiQuickConnectBtn">快速接入</button>
                                                 <button type="button" class="btn-secondary" onclick="createAIChannelFromForm()" data-i18n="settingsBasic.aiChannelNew">新增</button>
                                                 <button type="button" class="btn-primary ai-channel-save-btn" onclick="saveSelectedAIChannel()" data-i18n="settingsBasic.aiChannelSave">保存更改</button>
                                             </div>
@@ -6011,6 +6012,84 @@
                 <button id="workflow-ai-generate-btn" type="submit" class="btn-primary btn-small" data-i18n="workflows.ai.generate">生成草稿</button>
             </div>
         </form>
+    </div>
+    <div id="ai-quick-connect-modal" class="modal ai-quick-connect-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="ai-qc-title" onclick="if(event.target===this)closeAIQuickConnectModal()">
+        <div class="modal-content ai-qc-modal-content">
+            <div class="modal-header ai-qc-modal-header">
+                <div>
+                    <h2 id="ai-qc-title" data-i18n="settingsBasic.aiQuickConnectTitle">快速接入模型（URL + Key）</h2>
+                    <p class="ai-qc-subtitle" data-i18n="settingsBasic.aiQuickConnectSubtitle">只需填写 API 地址和密钥即可自动拉取模型列表，支持多选批量创建通道并写入配置。</p>
+                </div>
+                <span class="modal-close" onclick="closeAIQuickConnectModal()" aria-label="关闭" data-i18n="common.close" data-i18n-attr="aria-label">&times;</span>
+            </div>
+            <div class="modal-body ai-qc-modal-body">
+                <section class="ai-qc-section">
+                    <div class="ai-qc-grid">
+                        <div class="form-group">
+                            <label for="ai-qc-provider" data-i18n="settingsBasic.apiProvider">API 提供商</label>
+                            <select id="ai-qc-provider" onchange="onAIQuickConnectProviderChange()">
+                                <option value="openai_compatible" data-i18n="settingsBasic.providerOpenAI">OpenAI / 兼容 OpenAI 协议</option>
+                                <option value="claude" data-i18n="settingsBasic.providerClaude">Claude (Anthropic Messages API)</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label for="ai-qc-name-prefix" data-i18n="settingsBasic.aiQuickConnectPrefix">通道名称前缀（可选）</label>
+                            <input type="text" id="ai-qc-name-prefix" maxlength="16" placeholder="例如 DeepSeek / Ollama" data-i18n="settingsBasic.aiQuickConnectPrefixPlaceholder" data-i18n-attr="placeholder" />
+                        </div>
+                        <div class="form-group ai-qc-span-2">
+                            <label for="ai-qc-base-url">Base URL <span class="required-mark">*</span></label>
+                            <input type="text" id="ai-qc-base-url" placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434" data-i18n="settingsBasic.aiQuickConnectBaseUrlPlaceholder" data-i18n-attr="placeholder" />
+                            <small class="form-hint" data-i18n="settingsBasic.aiQuickConnectBaseUrlHint">支持自动补全 /v1，也可直接粘贴完整接口地址（自动去除 /chat/completions 等后缀）。</small>
+                        </div>
+                        <div class="form-group ai-qc-span-2">
+                            <label for="ai-qc-api-key">API Key</label>
+                            <input type="password" id="ai-qc-api-key" autocomplete="off" placeholder="sk-...（本地无鉴权服务或使用自定义请求头时可留空）" data-i18n="settingsBasic.aiQuickConnectApiKeyPlaceholder" data-i18n-attr="placeholder" />
+                        </div>
+                    </div>
+                    <details class="ai-qc-advanced">
+                        <summary data-i18n="settingsBasic.aiQuickConnectHeadersToggle">自定义请求头（可选）</summary>
+                        <div class="form-group">
+                            <textarea id="ai-qc-custom-headers" rows="3" spellcheck="false" placeholder="X-Api-Key=sk-xxx&#10;HTTP-Referer=https://example.com"></textarea>
+                            <small class="form-hint" data-i18n="settingsBasic.aiQuickConnectHeadersHint">每行一条 KEY=VALUE，拉取模型列表与保存后的通道都会自动附带。</small>
+                        </div>
+                    </details>
+                    <div class="ai-qc-fetch-bar">
+                        <button type="button" id="ai-qc-fetch-btn" class="btn-primary" onclick="fetchAIQuickConnectModels()" data-i18n="settingsBasic.aiQuickConnectFetchBtn">获取模型列表</button>
+                        <span id="ai-qc-fetch-status" class="ai-qc-fetch-status" aria-live="polite"></span>
+                    </div>
+                </section>
+
+                <section class="ai-qc-section ai-qc-models-section">
+                    <div class="ai-qc-models-head">
+                        <div>
+                            <strong data-i18n="settingsBasic.aiQuickConnectModelsTitle">选择要接入的模型</strong>
+                            <span id="ai-qc-selected-count" class="ai-qc-selected-badge">已选 0 个</span>
+                        </div>
+                        <div class="ai-qc-models-tools">
+                            <input type="text" id="ai-qc-model-filter" class="ai-qc-filter-input" oninput="filterAIQuickConnectModels()" placeholder="搜索模型名..." data-i18n="settingsBasic.aiQuickConnectFilterPlaceholder" data-i18n-attr="placeholder" />
+                            <button type="button" class="btn-secondary btn-sm" onclick="selectAllVisibleAIQuickConnectModels()" data-i18n="settingsBasic.aiQuickConnectSelectAll">全选可见</button>
+                            <button type="button" class="btn-secondary btn-sm" onclick="clearAIQuickConnectSelection()" data-i18n="settingsBasic.aiQuickConnectClear">清空</button>
+                        </div>
+                    </div>
+                    <div id="ai-qc-models-list" class="ai-qc-models-list" aria-live="polite">
+                        <div class="ai-qc-empty" data-i18n="settingsBasic.aiQuickConnectEmpty">点击上方「获取模型列表」拉取可用模型，或在下方手动输入模型名。</div>
+                    </div>
+                    <div class="form-group ai-qc-manual-group">
+                        <label for="ai-qc-manual-model" data-i18n="settingsBasic.aiQuickConnectManualLabel">手动补充模型名（可选，逗号或换行分隔）</label>
+                        <input type="text" id="ai-qc-manual-model" placeholder="例如 gpt-4o, claude-sonnet-4-20250514" data-i18n="settingsBasic.aiQuickConnectManualPlaceholder" data-i18n-attr="placeholder" />
+                    </div>
+                    <label class="checkbox-label ai-qc-default-toggle">
+                        <input type="checkbox" id="ai-qc-set-default" class="modern-checkbox" />
+                        <span class="checkbox-custom"></span>
+                        <span class="checkbox-text" data-i18n="settingsBasic.aiQuickConnectSetDefault">将首个接入的模型设为默认通道</span>
+                    </label>
+                </section>
+            </div>
+            <div class="modal-footer ai-qc-modal-footer">
+                <button type="button" class="btn-secondary" onclick="closeAIQuickConnectModal()" data-i18n="common.cancel">取消</button>
+                <button type="button" id="ai-qc-confirm-btn" class="btn-primary" onclick="confirmAIQuickConnect()" data-i18n="settingsBasic.aiQuickConnectConfirm">确认接入并保存</button>
+            </div>
+        </div>
     </div>
     <div id="workflow-package-import-modal" class="modal workflow-package-modal" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="workflow-package-import-title">
         <div class="modal-content workflow-package-modal-content">

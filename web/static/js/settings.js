@@ -2623,13 +2623,11 @@ function ensureAIConfigShape(cfg) {
     return normalizeAIConfigProviderProfiles({ default_channel: def, channels });
 }
 
-// parseCustomHeadersInput 把「每行一条 KEY=VALUE」的文本解析为请求头对象。
+// parseCustomHeadersText 把「每行一条 KEY=VALUE」的文本解析为请求头对象。
 // 空行与 # 开头的行会被忽略；键或值为空的行直接跳过。
-function parseCustomHeadersInput() {
-    const el = document.getElementById('openai-custom-headers');
-    if (!el) return {};
+function parseCustomHeadersText(text) {
     const out = {};
-    String(el.value || '').split(/\r?\n/).forEach((line) => {
+    String(text || '').split(/\r?\n/).forEach((line) => {
         const trimmed = line.trim();
         if (!trimmed || trimmed.charAt(0) === '#') return;
         const idx = trimmed.indexOf('=');
@@ -2640,6 +2638,30 @@ function parseCustomHeadersInput() {
         out[key] = value;
     });
     return out;
+}
+
+function parseCustomHeadersInput() {
+    const el = document.getElementById('openai-custom-headers');
+    if (!el) return {};
+    return parseCustomHeadersText(el.value || '');
+}
+
+function isLocalAIChannelBaseUrl(rawUrl) {
+    const text = String(rawUrl || '').trim();
+    if (!text) return false;
+    try {
+        const parsed = new URL(text);
+        const host = (parsed.hostname || '').toLowerCase();
+        return host === 'localhost'
+            || host === '127.0.0.1'
+            || host === '0.0.0.0'
+            || host === '::1'
+            || host === '[::1]'
+            || host === 'host.docker.internal'
+            || host.endsWith('.local');
+    } catch (_) {
+        return false;
+    }
 }
 
 // formatCustomHeaders 把请求头对象写回「每行一条 KEY=VALUE」的文本。
@@ -2978,8 +3000,11 @@ function updateAIChannelEditorChrome(id) {
 
 function validateSelectedAIChannelPayload(ch) {
     const missing = [];
-    if (!String(ch.base_url || '').trim()) missing.push('Base URL');
-    if (!String(ch.api_key || '').trim()) missing.push('API Key');
+    const baseUrl = String(ch.base_url || '').trim();
+    const apiKey = String(ch.api_key || '').trim();
+    const hasCustomHeaders = ch.headers && typeof ch.headers === 'object' && Object.keys(ch.headers).length > 0;
+    if (!baseUrl) missing.push('Base URL');
+    if (!apiKey && !hasCustomHeaders && !isLocalAIChannelBaseUrl(baseUrl)) missing.push('API Key');
     if (!String(ch.model || '').trim()) missing.push('模型');
     if (missing.length) {
         return missing.join(', ');
@@ -3471,114 +3496,31 @@ function resolveModelListCredentials(scope) {
     return {
         provider: document.getElementById('openai-provider')?.value || 'openai',
         base_url: (document.getElementById('openai-base-url')?.value || '').trim(),
-        api_key: (document.getElementById('openai-api-key')?.value || '').trim()
+        api_key: (document.getElementById('openai-api-key')?.value || '').trim(),
+        headers: parseCustomHeadersInput()
     };
 }
 
 function syncModelListFetchButtons() {
-    const tFn = typeof window.t === 'function' ? window.t : (k) => k;
-    const openaiProv = document.getElementById('openai-provider')?.value || 'openai';
-    const openaiBtn = document.getElementById('fetch-openai-models-btn');
-    const openaiHint = document.getElementById('fetch-openai-models-hint');
-    const openaiSelect = document.getElementById('openai-model-select');
-    const isClaudeOpenai = openaiProv === 'claude';
-    if (openaiBtn) {
-        openaiBtn.style.display = isClaudeOpenai ? 'none' : '';
-    }
-    if (openaiSelect && isClaudeOpenai) {
-        openaiSelect.style.display = 'none';
-        const openaiWrap = modelPickSelectMap['openai-model-select'];
-        if (openaiWrap) openaiWrap.wrapper.style.display = 'none';
-    } else if (openaiSelect && !isClaudeOpenai) {
-        syncModelPickDropdown('openai-model-select');
-    }
-    if (openaiHint) {
-        if (isClaudeOpenai) {
-            openaiHint.textContent = tFn('settingsBasic.modelsListClaudeHint');
-            openaiHint.style.display = '';
-        } else {
-            openaiHint.textContent = '';
-            openaiHint.style.display = 'none';
+    const groups = [
+        { btnId: 'fetch-openai-models-btn', hintId: 'fetch-openai-models-hint', selectId: 'openai-model-select' },
+        { btnId: 'fetch-vision-models-btn', hintId: 'fetch-vision-models-hint', selectId: 'vision-model-select' },
+        { btnId: 'fetch-hitl-audit-models-btn', hintId: 'fetch-hitl-audit-models-hint', selectId: 'hitl-audit-model-select' },
+        { btnId: 'fetch-knowledge-embedding-models-btn', hintId: 'fetch-knowledge-embedding-models-hint', selectId: 'knowledge-embedding-model-select' }
+    ];
+    groups.forEach(({ btnId, hintId, selectId }) => {
+        const btn = document.getElementById(btnId);
+        if (btn) btn.style.display = '';
+        const hint = document.getElementById(hintId);
+        if (hint) {
+            hint.textContent = '';
+            hint.style.display = 'none';
         }
-    }
-
-    const vp = (document.getElementById('vision-provider')?.value || '').trim();
-    const visionEffectiveProv = vp || openaiProv;
-    const visionBtn = document.getElementById('fetch-vision-models-btn');
-    const visionHint = document.getElementById('fetch-vision-models-hint');
-    const visionSelect = document.getElementById('vision-model-select');
-    const isClaudeVision = visionEffectiveProv === 'claude';
-    if (visionBtn) {
-        visionBtn.style.display = isClaudeVision ? 'none' : '';
-    }
-    if (visionSelect && isClaudeVision) {
-        visionSelect.style.display = 'none';
-        const visionWrap = modelPickSelectMap['vision-model-select'];
-        if (visionWrap) visionWrap.wrapper.style.display = 'none';
-    } else if (visionSelect && !isClaudeVision) {
-        syncModelPickDropdown('vision-model-select');
-    }
-    if (visionHint) {
-        if (isClaudeVision) {
-            visionHint.textContent = tFn('settingsBasic.modelsListClaudeHint');
-            visionHint.style.display = '';
-        } else {
-            visionHint.textContent = '';
-            visionHint.style.display = 'none';
+        const select = document.getElementById(selectId);
+        if (select) {
+            syncModelPickDropdown(selectId);
         }
-    }
-
-    const hp = (document.getElementById('hitl-audit-model-provider')?.value || '').trim();
-    const hitlAuditEffectiveProv = hp || openaiProv;
-    const hitlAuditBtn = document.getElementById('fetch-hitl-audit-models-btn');
-    const hitlAuditHint = document.getElementById('fetch-hitl-audit-models-hint');
-    const hitlAuditSelect = document.getElementById('hitl-audit-model-select');
-    const isClaudeHitlAudit = hitlAuditEffectiveProv === 'claude';
-    if (hitlAuditBtn) {
-        hitlAuditBtn.style.display = isClaudeHitlAudit ? 'none' : '';
-    }
-    if (hitlAuditSelect && isClaudeHitlAudit) {
-        hitlAuditSelect.style.display = 'none';
-        const hitlAuditWrap = modelPickSelectMap['hitl-audit-model-select'];
-        if (hitlAuditWrap) hitlAuditWrap.wrapper.style.display = 'none';
-    } else if (hitlAuditSelect && !isClaudeHitlAudit) {
-        syncModelPickDropdown('hitl-audit-model-select');
-    }
-    if (hitlAuditHint) {
-        if (isClaudeHitlAudit) {
-            hitlAuditHint.textContent = tFn('settingsBasic.modelsListClaudeHint');
-            hitlAuditHint.style.display = '';
-        } else {
-            hitlAuditHint.textContent = '';
-            hitlAuditHint.style.display = 'none';
-        }
-    }
-
-    const kp = (document.getElementById('knowledge-embedding-provider')?.value || '').trim();
-    const knowledgeEmbeddingEffectiveProv = kp || openaiProv;
-    const knowledgeEmbeddingBtn = document.getElementById('fetch-knowledge-embedding-models-btn');
-    const knowledgeEmbeddingHint = document.getElementById('fetch-knowledge-embedding-models-hint');
-    const knowledgeEmbeddingSelect = document.getElementById('knowledge-embedding-model-select');
-    const isClaudeKnowledgeEmbedding = knowledgeEmbeddingEffectiveProv === 'claude';
-    if (knowledgeEmbeddingBtn) {
-        knowledgeEmbeddingBtn.style.display = isClaudeKnowledgeEmbedding ? 'none' : '';
-    }
-    if (knowledgeEmbeddingSelect && isClaudeKnowledgeEmbedding) {
-        knowledgeEmbeddingSelect.style.display = 'none';
-        const knowledgeEmbeddingWrap = modelPickSelectMap['knowledge-embedding-model-select'];
-        if (knowledgeEmbeddingWrap) knowledgeEmbeddingWrap.wrapper.style.display = 'none';
-    } else if (knowledgeEmbeddingSelect && !isClaudeKnowledgeEmbedding) {
-        syncModelPickDropdown('knowledge-embedding-model-select');
-    }
-    if (knowledgeEmbeddingHint) {
-        if (isClaudeKnowledgeEmbedding) {
-            knowledgeEmbeddingHint.textContent = tFn('settingsBasic.modelsListClaudeHint');
-            knowledgeEmbeddingHint.style.display = '';
-        } else {
-            knowledgeEmbeddingHint.textContent = '';
-            knowledgeEmbeddingHint.style.display = 'none';
-        }
-    }
+    });
 }
 
 function populateModelSelect(scope, models, currentValue) {
@@ -3650,16 +3592,10 @@ async function fetchModelList(scope) {
     const resultEl = document.getElementById(resultId);
     const inputEl = document.getElementById(inputId);
 
-    if (creds.provider === 'claude') {
+    const hasHeaders = creds.headers && Object.keys(creds.headers).length > 0;
+    if (!creds.api_key && !creds.base_url && !hasHeaders) {
         if (resultEl) {
-            resultEl.textContent = tFn('settingsBasic.modelsListClaudeHint');
-            resultEl.style.color = 'var(--text-muted, #718096)';
-        }
-        return;
-    }
-    if (!creds.api_key) {
-        if (resultEl) {
-            resultEl.textContent = tFn('settingsBasic.modelsListNeedApiKey');
+            resultEl.textContent = settingsT('settingsBasic.modelsListNeedUrlOrKey', '请先填写 Base URL 或 API Key');
             resultEl.style.color = 'var(--error-color, #e53e3e)';
         }
         return;
@@ -3686,12 +3622,17 @@ async function fetchModelList(scope) {
         }
         if (!result.success) {
             if (resultEl) {
-                resultEl.textContent = (result.supported === false
-                    ? tFn('settingsBasic.modelsListClaudeHint')
-                    : tFn('settingsBasic.modelsListFailed')) + ': ' + (result.error || '');
+                resultEl.textContent = tFn('settingsBasic.modelsListFailed') + ': ' + (result.error || '');
                 resultEl.style.color = 'var(--error-color, #e53e3e)';
             }
             return;
+        }
+        if (scope === 'openai' && result.resolved_base_url) {
+            const baseUrlEl = document.getElementById('openai-base-url');
+            if (baseUrlEl && baseUrlEl.value.trim() && baseUrlEl.value.trim() !== result.resolved_base_url) {
+                baseUrlEl.value = result.resolved_base_url;
+                syncAIChannelEditorPreview();
+            }
         }
         const currentValue = inputEl ? inputEl.value.trim() : '';
         populateModelSelect(scope, result.models || [], currentValue);
@@ -3712,6 +3653,393 @@ async function fetchModelList(scope) {
         }
     }
 }
+
+// ============================================================
+// URL + Key 快速接入模型弹窗
+// ============================================================
+let aiQuickConnectState = {
+    models: [],
+    selected: new Set(),
+    resolvedBaseUrl: ''
+};
+
+function parseQuickConnectManualModels(rawText) {
+    return String(rawText || '')
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+}
+
+function buildQuickConnectChannelName(modelName, prefix) {
+    const cleanModel = String(modelName || '').trim();
+    const cleanPrefix = String(prefix || '').trim();
+    const combined = cleanPrefix ? `${cleanPrefix} ${cleanModel}` : cleanModel;
+    return combined.length > 24 ? combined.slice(0, 24) : combined;
+}
+
+function shouldDefaultQuickConnectChannel() {
+    const channels = currentConfig?.ai?.channels || {};
+    const ids = Object.keys(channels);
+    if (ids.length === 0) return true;
+    if (ids.length === 1) {
+        const only = channels[ids[0]] || {};
+        if (!String(only.base_url || '').trim() || !String(only.model || '').trim()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function openAIQuickConnectModal() {
+    if (typeof requirePermission === 'function' && !requirePermission('config:write')) return;
+    const modal = document.getElementById('ai-quick-connect-modal');
+    if (!modal) return;
+    aiQuickConnectState = {
+        models: [],
+        selected: new Set(),
+        resolvedBaseUrl: ''
+    };
+    const providerEl = document.getElementById('ai-qc-provider');
+    const prefixEl = document.getElementById('ai-qc-name-prefix');
+    const urlEl = document.getElementById('ai-qc-base-url');
+    const keyEl = document.getElementById('ai-qc-api-key');
+    const headersEl = document.getElementById('ai-qc-custom-headers');
+    const filterEl = document.getElementById('ai-qc-model-filter');
+    const manualEl = document.getElementById('ai-qc-manual-model');
+    const statusEl = document.getElementById('ai-qc-fetch-status');
+    const defaultEl = document.getElementById('ai-qc-set-default');
+
+    if (providerEl) providerEl.value = 'openai_compatible';
+    if (prefixEl) prefixEl.value = '';
+    if (urlEl) urlEl.value = '';
+    if (keyEl) keyEl.value = '';
+    if (headersEl) headersEl.value = '';
+    if (filterEl) filterEl.value = '';
+    if (manualEl) manualEl.value = '';
+    if (statusEl) {
+        statusEl.textContent = '';
+        statusEl.className = 'ai-qc-fetch-status';
+    }
+    if (defaultEl) defaultEl.checked = shouldDefaultQuickConnectChannel();
+
+    onAIQuickConnectProviderChange();
+    renderAIQuickConnectModels();
+    modal.style.display = 'flex';
+    if (urlEl) setTimeout(() => urlEl.focus(), 30);
+}
+
+function closeAIQuickConnectModal() {
+    const modal = document.getElementById('ai-quick-connect-modal');
+    if (modal) modal.style.display = 'none';
+}
+
+function onAIQuickConnectProviderChange() {
+    const provider = document.getElementById('ai-qc-provider')?.value || 'openai_compatible';
+    const urlEl = document.getElementById('ai-qc-base-url');
+    if (!urlEl) return;
+    if (provider === 'claude') {
+        urlEl.placeholder = 'https://api.anthropic.com';
+    } else {
+        urlEl.placeholder = settingsT('settingsBasic.aiQuickConnectBaseUrlPlaceholder', 'https://api.openai.com/v1 或 http://127.0.0.1:11434');
+    }
+}
+
+function updateAIQuickConnectSelectedBadge() {
+    const badge = document.getElementById('ai-qc-selected-count');
+    if (!badge) return;
+    const count = aiQuickConnectState.selected.size;
+    badge.textContent = settingsT('settingsBasic.aiQuickConnectSelectedCount', '已选 {count} 个').replace('{count}', String(count));
+}
+
+function getVisibleQuickConnectModels() {
+    const q = (document.getElementById('ai-qc-model-filter')?.value || '').trim().toLowerCase();
+    if (!q) return aiQuickConnectState.models;
+    return aiQuickConnectState.models.filter((m) => m.toLowerCase().includes(q));
+}
+
+function renderAIQuickConnectModels() {
+    const listEl = document.getElementById('ai-qc-models-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    updateAIQuickConnectSelectedBadge();
+
+    if (!aiQuickConnectState.models.length) {
+        const empty = document.createElement('div');
+        empty.className = 'ai-qc-empty';
+        empty.textContent = settingsT('settingsBasic.aiQuickConnectEmpty', '点击上方「获取模型列表」拉取可用模型，或在下方手动输入模型名。');
+        listEl.appendChild(empty);
+        return;
+    }
+
+    const visible = getVisibleQuickConnectModels();
+    if (!visible.length) {
+        const empty = document.createElement('div');
+        empty.className = 'ai-qc-empty';
+        empty.textContent = settingsT('settingsBasic.aiQuickConnectNoMatch', '没有匹配的模型，请调整搜索关键字。');
+        listEl.appendChild(empty);
+        return;
+    }
+
+    const frag = document.createDocumentFragment();
+    visible.forEach((modelId) => {
+        const row = document.createElement('label');
+        row.className = 'ai-qc-model-item' + (aiQuickConnectState.selected.has(modelId) ? ' is-selected' : '');
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = aiQuickConnectState.selected.has(modelId);
+        cb.addEventListener('change', () => {
+            if (cb.checked) {
+                aiQuickConnectState.selected.add(modelId);
+                row.classList.add('is-selected');
+            } else {
+                aiQuickConnectState.selected.delete(modelId);
+                row.classList.remove('is-selected');
+            }
+            updateAIQuickConnectSelectedBadge();
+        });
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'ai-qc-model-name';
+        nameSpan.textContent = modelId;
+
+        row.appendChild(cb);
+        row.appendChild(nameSpan);
+        frag.appendChild(row);
+    });
+    listEl.appendChild(frag);
+}
+
+function filterAIQuickConnectModels() {
+    renderAIQuickConnectModels();
+}
+
+function selectAllVisibleAIQuickConnectModels() {
+    getVisibleQuickConnectModels().forEach((m) => aiQuickConnectState.selected.add(m));
+    renderAIQuickConnectModels();
+}
+
+function clearAIQuickConnectSelection() {
+    aiQuickConnectState.selected.clear();
+    renderAIQuickConnectModels();
+}
+
+async function fetchAIQuickConnectModels() {
+    const provider = document.getElementById('ai-qc-provider')?.value || 'openai_compatible';
+    const urlEl = document.getElementById('ai-qc-base-url');
+    const keyEl = document.getElementById('ai-qc-api-key');
+    const headersEl = document.getElementById('ai-qc-custom-headers');
+    const btn = document.getElementById('ai-qc-fetch-btn');
+    const statusEl = document.getElementById('ai-qc-fetch-status');
+
+    const baseUrl = (urlEl?.value || '').trim();
+    const apiKey = (keyEl?.value || '').trim();
+    const headers = parseCustomHeadersText(headersEl?.value || '');
+
+    if (!baseUrl && !apiKey && Object.keys(headers).length === 0) {
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.modelsListNeedUrlOrKey', '请先填写 Base URL 或 API Key');
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+        return;
+    }
+
+    if (btn) btn.disabled = true;
+    if (statusEl) {
+        statusEl.textContent = settingsT('settingsBasic.modelsListFetching', '正在获取模型列表...');
+        statusEl.className = 'ai-qc-fetch-status';
+    }
+
+    try {
+        const response = await apiFetch('/api/config/list-models', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                provider,
+                base_url: baseUrl,
+                api_key: apiKey,
+                headers
+            })
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(result.error || '请求失败');
+        }
+        if (!result.success) {
+            throw new Error(result.error || settingsT('settingsBasic.modelsListFailed', '获取模型列表失败'));
+        }
+
+        const models = Array.isArray(result.models) ? result.models : [];
+        aiQuickConnectState.models = models;
+        aiQuickConnectState.selected = new Set();
+        aiQuickConnectState.resolvedBaseUrl = result.resolved_base_url || baseUrl;
+
+        if (urlEl && result.resolved_base_url && result.resolved_base_url !== baseUrl) {
+            urlEl.value = result.resolved_base_url;
+        }
+        if (models.length === 1) {
+            aiQuickConnectState.selected.add(models[0]);
+        }
+
+        renderAIQuickConnectModels();
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.aiQuickConnectFetchSuccess', '成功获取 {count} 个模型，请勾选需要接入的模型')
+                .replace('{count}', String(models.length));
+            statusEl.className = 'ai-qc-fetch-status is-success';
+        }
+    } catch (error) {
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.modelsListFailed', '获取模型列表失败') + ': ' + error.message;
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function confirmAIQuickConnect() {
+    if (typeof requirePermission === 'function' && !requirePermission('config:write')) return;
+    const provider = document.getElementById('ai-qc-provider')?.value || 'openai_compatible';
+    const prefix = (document.getElementById('ai-qc-name-prefix')?.value || '').trim();
+    const rawUrl = (document.getElementById('ai-qc-base-url')?.value || '').trim();
+    const apiKey = (document.getElementById('ai-qc-api-key')?.value || '').trim();
+    const headers = parseCustomHeadersText(document.getElementById('ai-qc-custom-headers')?.value || '');
+    const manualModels = parseQuickConnectManualModels(document.getElementById('ai-qc-manual-model')?.value || '');
+    const setDefault = !!document.getElementById('ai-qc-set-default')?.checked;
+    const statusEl = document.getElementById('ai-qc-fetch-status');
+    const confirmBtn = document.getElementById('ai-qc-confirm-btn');
+
+    const baseUrl = rawUrl || aiQuickConnectState.resolvedBaseUrl
+        || (provider === 'claude' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1');
+
+    const chosenModels = [];
+    const seen = new Set();
+    const pushModel = (m) => {
+        const v = String(m || '').trim();
+        if (!v || seen.has(v)) return;
+        seen.add(v);
+        chosenModels.push(v);
+    };
+    Array.from(aiQuickConnectState.selected).forEach(pushModel);
+    manualModels.forEach(pushModel);
+
+    if (!baseUrl) {
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.aiQuickConnectNeedUrl', '请填写 Base URL');
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+        return;
+    }
+    if (!apiKey && Object.keys(headers).length === 0 && !isLocalAIChannelBaseUrl(baseUrl)) {
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.aiQuickConnectNeedKey', '非本地地址且未配置自定义请求头时，请填写 API Key');
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+        return;
+    }
+    if (!chosenModels.length) {
+        if (statusEl) {
+            statusEl.textContent = settingsT('settingsBasic.aiQuickConnectNeedModel', '请至少勾选一个模型或手动输入模型名称');
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+        return;
+    }
+
+    if (confirmBtn) confirmBtn.disabled = true;
+    try {
+        if (!currentConfig) currentConfig = {};
+        currentConfig.ai = ensureAIConfigShape(currentConfig);
+
+        const latestResp = await apiFetch('/api/config');
+        if (latestResp && latestResp.ok) {
+            const latest = await latestResp.json();
+            const latestAI = ensureAIConfigShape(latest || {});
+            currentConfig.ai.channels = {
+                ...(latestAI.channels || {}),
+                ...(currentConfig.ai.channels || {})
+            };
+            if (!currentConfig.ai.default_channel) {
+                currentConfig.ai.default_channel = latestAI.default_channel || '';
+            }
+        }
+
+        const createdIds = [];
+        chosenModels.forEach((modelName) => {
+            const displayName = buildQuickConnectChannelName(modelName, prefix);
+            const id = uniqueAIChannelId(displayName || modelName);
+            const channelEntry = {
+                name: displayName,
+                provider,
+                api_key: apiKey,
+                base_url: baseUrl,
+                model: modelName,
+                max_total_tokens: 120000,
+                max_completion_tokens: 32768,
+                context_window: 0,
+                context_profile: '',
+                reasoning: { mode: 'auto', effort: '', profile: 'auto', allow_client_reasoning: true }
+            };
+            if (Object.keys(headers).length > 0) {
+                channelEntry.headers = { ...headers };
+            }
+            currentConfig.ai.channels[id] = channelEntry;
+            createdIds.push(id);
+        });
+
+        if ((setDefault || !currentConfig.ai.default_channel) && createdIds.length > 0) {
+            currentConfig.ai.default_channel = createdIds[0];
+        }
+
+        currentConfig.ai = normalizeAIConfigProviderProfiles(currentConfig.ai);
+        const updateResponse = await apiFetch('/api/config', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ai: currentConfig.ai })
+        });
+        const updateResult = await updateResponse.json().catch(() => ({}));
+        if (!updateResponse.ok) {
+            throw new Error(updateResult.error || '保存失败');
+        }
+
+        const reloadedResp = await apiFetch('/api/config');
+        if (reloadedResp && reloadedResp.ok) {
+            const reloaded = await reloadedResp.json();
+            currentConfig.ai = ensureAIConfigShape(reloaded || {});
+        }
+
+        const targetId = createdIds.find((id) => currentConfig.ai.channels[id])
+            || currentConfig.ai.default_channel
+            || Object.keys(currentConfig.ai.channels)[0];
+        selectedAIChannelId = targetId;
+        renderAIChannelSelect();
+        writeAIChannelToMainForm(targetId);
+
+        if (typeof window.refreshChatAIChannels === 'function') {
+            window.refreshChatAIChannels();
+        }
+        closeAIQuickConnectModal();
+        showAIChannelSaveHint(
+            settingsT('settingsBasic.aiQuickConnectSaved', '已成功接入 {count} 个模型通道并写入配置').replace('{count}', String(createdIds.length)),
+            true
+        );
+    } catch (error) {
+        if (statusEl) {
+            statusEl.textContent = (settingsT('settingsBasic.aiQuickConnectSaveFailed', '保存失败') + ': ' + error.message);
+            statusEl.className = 'ai-qc-fetch-status is-error';
+        }
+    } finally {
+        if (confirmBtn) confirmBtn.disabled = false;
+    }
+}
+
+document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+        const modal = document.getElementById('ai-quick-connect-modal');
+        if (modal && modal.style.display !== 'none') {
+            closeAIQuickConnectModal();
+        }
+    }
+});
 
 async function testVisionConnection() {
     const resultEl = document.getElementById('test-vision-result');
