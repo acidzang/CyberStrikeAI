@@ -85,6 +85,31 @@ go build -o cyberstrike-ai ./cmd/server
 - `agents/`
 - `config.yaml`
 
+## Docker 部署
+
+仓库内置了多阶段构建的 `Dockerfile` 与 `docker-compose.yml`（默认轻量核心版，仅包含 Go 后端、预编译 Pi Node 22 运行时与 Python venv）：
+
+```bash
+# 1. 启动轻量核心版（默认自签 HTTPS，端口 8080）
+docker compose up -d --build
+
+# 2. 查看首次启动输出的 admin 随机初始密码
+docker compose logs -f cyberstrike-ai
+```
+
+如需在镜像中预装常用安全工具（`nmap`、`sqlmap`、`nikto`、`ffuf`、`gobuster`、`hydra`、`john`、`binwalk`、`exiftool` 等），可通过构建参数开启：
+
+```bash
+INSTALL_TOOLS=basic docker compose up -d --build
+```
+
+常用环境变量：
+
+- `CYBERSTRIKE_PORT=8080`：宿主机映射端口。
+- `CYBERSTRIKE_HTTP=1`：强制纯 HTTP 模式（适合前方已有 Nginx/Caddy 反向代理终止 TLS 时使用）。
+- 持久化数据自动保存在 `./docker-data/` 下（首次启动会自动从镜像默认模板初始化空的 `config.yaml`、`tools/`、`roles/`、`skills/`、`agents/`、`knowledge_base/`）。
+- 升级方式：`git pull && docker compose up -d --build`（挂载卷内数据与配置自动保留）。
+
 ## HTTPS
 
 本地测试可以使用自签：
