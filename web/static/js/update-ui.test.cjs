@@ -19,7 +19,7 @@ const HANDLES = ['startUpdateApply', 'checkForUpdates', 'rollbackUpdate',
     'startRestartNow', 'refreshUpdatePage'];
 
 // The envelope shape GET /api/system/update answers with, plus what the source endpoints return.
-const officialRepo = 'https://github.com/AIPentest/CyberStrikeAI.git';
+const officialRepo = 'https://github.com/acidzang/CyberStrikeAI.git';
 const emptySource = { repo: '', configured: false, defaultRepo: officialRepo };
 const configuredSource = { repo: 'https://github.com/Sycun/CyberStrikeAI.git', configured: true, defaultRepo: officialRepo };
 const adoptPlan = {

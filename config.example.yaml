@@ -593,9 +593,9 @@ project:
 # 一键更新（可选）
 # ============================================
 # 更新源：一个仓库地址，更新跟随该仓库自己的默认分支；不配置时就是官方仓库
-# （https://github.com/AIPentest/CyberStrikeAI.git）。GitHub 访问不畅时可在这里填镜像地址，
+# （https://github.com/acidzang/CyberStrikeAI.git）。GitHub 访问不畅时可在这里填镜像地址，
 # 想跟随自己的二开也只改这一处；控制台「系统设置 → 一键更新」页可以直接填写保存。
 # 非 git 目录（解压/打包安装）不需要配置，也能在控制台「一键更新」页执行「接入更新源」，
 # 把目录变成跟踪该仓库的 git 工作树，此后按正常安装一键更新。
 # update:
-#   repo: https://github.com/AIPentest/CyberStrikeAI.git  # 一个仓库地址；留空/不写 = 官方仓库
+#   repo: https://github.com/acidzang/CyberStrikeAI.git  # 一个仓库地址；留空/不写 = 官方仓库
